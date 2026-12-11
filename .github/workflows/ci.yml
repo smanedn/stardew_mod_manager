@@ -37,9 +37,8 @@ jobs:
       - name: Check formatting with Ruff
         run: ruff format --check .
 
-      - name: Type-check with mypy (non-blocking)
-        continue-on-error: true
-        run: mypy src
+      - name: Type-check with mypy
+        run: mypy src main.py
 
       - name: Run tests with coverage
         run: pytest -v --cov=src --cov-report=term-missing

@@ -1,4 +1,4 @@
-"""Safe .zip and .7z mod archive installer with zip-slip protection."""
+"""Safe .zip, .7z, and .rar mod archive installer with zip-slip protection."""
 
 from __future__ import annotations
 
@@ -10,25 +10,8 @@ from pathlib import Path
 import py7zr
 import rarfile
 
-
-def _validate_archive_member(member_name: str, stage_root: Path) -> Path:
-    """Ensure an archive member path cannot escape stage_root (zip-slip protection)."""
-    if not member_name or member_name.startswith(("/", "\\")):
-        raise ValueError(f"Unsafe archive path: {member_name}")
-    # Reject Windows drive letters like C:foo
-    if len(member_name) >= 2 and member_name[1] == ":" and member_name[0].isalpha():
-        raise ValueError(f"Unsafe archive path: {member_name}")
-
-    normalized = member_name.replace("\\", "/")
-    parts = [p for p in normalized.split("/") if p not in ("", ".")]
-    if any(p == ".." for p in parts):
-        raise ValueError(f"Unsafe archive path traversal: {member_name}")
-
-    target = (stage_root / Path(*parts)).resolve()
-    root_resolved = stage_root.resolve()
-    if target != root_resolved and not target.is_relative_to(root_resolved):
-        raise ValueError(f"Unsafe archive path escapes staging directory: {member_name}")
-    return target
+from src.core.archive_utils import safe_extract_zip, validate_archive_member
+from src.core.mod_scanner import parse_manifest, scan_mod_pool
 
 
 def _find_mod_roots(stage_root: Path) -> list[Path]:
@@ -44,25 +27,10 @@ def _find_mod_roots(stage_root: Path) -> list[Path]:
     return mod_roots
 
 
-def _extract_zip(archive_path: Path, stage_root: Path) -> None:
-    with zipfile.ZipFile(archive_path, "r") as zf:
-        members = zf.infolist()
-        validated: list[tuple[zipfile.ZipInfo, Path]] = [
-            (info, _validate_archive_member(info.filename, stage_root)) for info in members
-        ]
-        for info, target in validated:
-            if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(info, "r") as src, target.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-
-
 def _extract_7z(archive_path: Path, stage_root: Path) -> None:
     with py7zr.SevenZipFile(archive_path, mode="r") as szf:
         for name in szf.getnames():
-            _validate_archive_member(name, stage_root)
+            validate_archive_member(name, stage_root)
         szf.extractall(path=stage_root)
 
 
@@ -70,7 +38,7 @@ def _extract_rar(archive_path: Path, stage_root: Path) -> None:
     try:
         with rarfile.RarFile(archive_path, "r") as rf:
             for info in rf.infolist():
-                _validate_archive_member(info.filename, stage_root)
+                validate_archive_member(info.filename, stage_root)
             rf.extractall(path=stage_root)
     except rarfile.RarCannotExec as exc:
         raise ValueError(
@@ -80,14 +48,63 @@ def _extract_rar(archive_path: Path, stage_root: Path) -> None:
         raise ValueError(f"Invalid or corrupted .rar archive: {exc}") from exc
 
 
-def install_mod_archive(archive_path: str | Path, modpack_dir: str | Path) -> list[str]:
-    """Safely extract a .zip, .7z, or .rar mod archive into modpack_dir."""
+def _read_manifest_unique_id(mod_dir: Path) -> str:
+    manifest_path = mod_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return ""
+    try:
+        parsed = parse_manifest(manifest_path)
+    except (OSError, ValueError):
+        return ""
+    return str(parsed.get("UniqueID") or "").strip().lower()
+
+
+def _snapshot_mod_configs(mod_dir: Path) -> dict[str, bytes]:
+    """Read all existing config.json files inside mod_dir so updates preserve user settings."""
+    saved: dict[str, bytes] = {}
+    if not mod_dir.is_dir():
+        return saved
+    for cfg in mod_dir.rglob("config.json"):
+        if cfg.is_file():
+            try:
+                rel = cfg.relative_to(mod_dir).as_posix()
+                saved[rel] = cfg.read_bytes()
+            except OSError:
+                continue
+    return saved
+
+
+def _restore_mod_configs(mod_dir: Path, saved: dict[str, bytes]) -> None:
+    """Restore previously snapshotted config.json files into an updated mod directory."""
+    for rel, content in saved.items():
+        target = mod_dir / rel
+        if rel == "config.json" or target.parent.is_dir():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+
+
+def install_mod_archive(
+    archive_path: str | Path,
+    modpack_dir: str | Path,
+    *,
+    preserve_configs: bool = True,
+) -> list[str]:
+    """Safely extract a .zip, .7z, or .rar mod archive into modpack_dir.
+
+    Preserves existing user ``config.json`` files on overwrite and replaces nested
+    mod installations in-place when a matching ``UniqueID`` already exists.
+    """
     src_path = Path(archive_path)
     if not src_path.is_file():
         raise FileNotFoundError(f"Archive not found: {src_path}")
 
-    dest_root = Path(modpack_dir)
+    dest_root = Path(modpack_dir).resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
+
+    existing_by_uid: dict[str, Path] = {}
+    for mod in scan_mod_pool(dest_root):
+        if mod.unique_id:
+            existing_by_uid.setdefault(mod.unique_id.lower(), mod.path.resolve())
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         stage_root = Path(tmp_dir)
@@ -98,7 +115,7 @@ def install_mod_archive(archive_path: str | Path, modpack_dir: str | Path) -> li
         elif suffix == ".7z" or (suffix != ".zip" and py7zr.is_7zfile(src_path)):
             _extract_7z(src_path, stage_root)
         elif zipfile.is_zipfile(src_path):
-            _extract_zip(src_path, stage_root)
+            safe_extract_zip(src_path, stage_root)
         else:
             raise ValueError(f"Unsupported or corrupted archive format: {src_path.name}")
 
@@ -108,28 +125,49 @@ def install_mod_archive(archive_path: str | Path, modpack_dir: str | Path) -> li
 
         installed: list[str] = []
         for mod_root in mod_roots:
-            folder_name = src_path.stem if mod_root == stage_root else mod_root.name
-            dest_dir = dest_root / folder_name
+            uid = _read_manifest_unique_id(mod_root)
+            matched_existing = existing_by_uid.get(uid) if uid else None
+            if matched_existing is not None and matched_existing.is_relative_to(dest_root):
+                dest_dir = matched_existing
+                installed_rel = dest_dir.relative_to(dest_root).as_posix()
+            else:
+                folder_name = src_path.stem if mod_root == stage_root else mod_root.name
+                dest_dir = dest_root / folder_name
+                installed_rel = folder_name
+
+            saved_configs = (
+                _snapshot_mod_configs(dest_dir) if preserve_configs and dest_dir.exists() else {}
+            )
+
             if dest_dir.exists():
                 shutil.rmtree(dest_dir)
+            dest_dir.parent.mkdir(parents=True, exist_ok=True)
             if mod_root == stage_root:
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 for item in stage_root.iterdir():
                     shutil.move(str(item), str(dest_dir / item.name))
             else:
                 shutil.move(str(mod_root), str(dest_dir))
-            installed.append(folder_name)
+
+            if saved_configs:
+                _restore_mod_configs(dest_dir, saved_configs)
+            installed.append(installed_rel)
 
         return installed
 
 
-def install_mod_zip(zip_path: str | Path, modpack_dir: str | Path) -> list[str]:
+def install_mod_zip(
+    zip_path: str | Path,
+    modpack_dir: str | Path,
+    *,
+    preserve_configs: bool = True,
+) -> list[str]:
     """Backward-compatible wrapper for install_mod_archive."""
-    return install_mod_archive(zip_path, modpack_dir)
+    return install_mod_archive(zip_path, modpack_dir, preserve_configs=preserve_configs)
 
 
 def parse_dropped_archive_paths(raw_drop_data: str) -> list[Path]:
-    """Parse a TkDND <<Drop>> data string into existing .zip/.7z archive paths."""
+    """Parse a TkDND <<Drop>> data string into existing .zip/.7z/.rar archive paths."""
     if not raw_drop_data or not raw_drop_data.strip():
         return []
 

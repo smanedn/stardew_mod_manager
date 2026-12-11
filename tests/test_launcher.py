@@ -74,6 +74,13 @@ def test_launch_game_invokes_popen_and_handles_oserror(
     assert ok
     assert calls[-1] == ([str(game / smapi_name), "--skip-intro", "--test"], str(game))
 
+    if sys.platform == "win32":
+        ok, _ = launch_game(
+            str(game), modded=True, launch_args=r'--mods-path "C:\Games\Stardew\CustomMods"'
+        )
+        assert ok
+        assert calls[-1][0][-1].strip('"') == r"C:\Games\Stardew\CustomMods"
+
     def failing_popen(args: list[str], cwd: str) -> Any:
         raise OSError("permission denied")
 

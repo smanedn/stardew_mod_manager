@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import sys
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -118,37 +121,52 @@ class ConfigManager:
 
     def __init__(self, config_path: str | Path = Path("SVMM_Data") / "config.json") -> None:
         self.config_path = Path(config_path)
+        self._lock = threading.RLock()
         self.data: AppConfig = self.load()
 
     def load(self) -> AppConfig:
         """Load configuration from disk, creating defaults if missing or invalid."""
-        if not self.config_path.exists():
-            self.data = copy.deepcopy(DEFAULT_CONFIG)
-            self.data["game_path"] = detect_game_path()
-            self.save()
-            return self.data
+        with self._lock:
+            if not self.config_path.exists():
+                self.data = copy.deepcopy(DEFAULT_CONFIG)
+                self.data["game_path"] = detect_game_path()
+                self.save()
+                return self.data
 
-        try:
-            raw_text = self.config_path.read_text(encoding="utf-8")
-            loaded = json.loads(raw_text)
-            if not isinstance(loaded, dict):
-                raise ValueError("Configuration root must be a JSON object.")
-        except (OSError, ValueError, json.JSONDecodeError):
-            self.data = copy.deepcopy(DEFAULT_CONFIG)
-            self.data["game_path"] = detect_game_path()
-            self.save()
-            return self.data
+            try:
+                raw_text = self.config_path.read_text(encoding="utf-8")
+                loaded = json.loads(raw_text)
+                if not isinstance(loaded, dict):
+                    raise ValueError("Configuration root must be a JSON object.")
+            except (OSError, ValueError, json.JSONDecodeError):
+                self.data = copy.deepcopy(DEFAULT_CONFIG)
+                self.data["game_path"] = detect_game_path()
+                self.save()
+                return self.data
 
-        self.data = self._normalize_config(loaded)
-        return self.data
+            self.data = self._normalize_config(loaded)
+            return self.data
 
     def save(self) -> None:
-        """Persist the current configuration to disk."""
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        self.config_path.write_text(
-            json.dumps(self.data, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        """Atomically persist the current configuration to disk."""
+        with self._lock:
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(self.data, indent=2, ensure_ascii=False) + "\n"
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{self.config_path.name}.",
+                suffix=".tmp",
+                dir=str(self.config_path.parent),
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_path, self.config_path)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
 
     def _normalize_config(self, raw: dict[str, Any]) -> AppConfig:
         """Ensure required top-level keys and at least one valid profile exist."""
@@ -328,6 +346,14 @@ class ConfigManager:
         val = self.data.get("max_auto_backups", 5)
         return val if isinstance(val, int) and val >= 1 else 5
 
+    @max_auto_backups.setter
+    def max_auto_backups(self, count: int) -> None:
+        if not isinstance(count, int) or count < 1:
+            raise ValueError("max_auto_backups must be an integer >= 1.")
+        with self._lock:
+            self.data["max_auto_backups"] = count
+            self.save()
+
     @property
     def launch_via_steam(self) -> bool:
         """Return whether to launch via Steam URI (steam://rungameid/413150)."""
@@ -383,29 +409,31 @@ class ConfigManager:
 
     def create_profile(self, profile_id: str, display_name: str | None = None) -> str:
         """Validate, create a new profile, save configuration, and return its ID."""
-        clean_id = validate_profile_name(profile_id)
-        if clean_id in self.profiles:
-            raise ValueError(f"Profile '{clean_id}' already exists.")
-        self.profiles[clean_id] = {
-            "name": display_name.strip() if display_name and display_name.strip() else clean_id,
-            "enabled_mods": [],
-        }
-        self.save()
-        return clean_id
+        with self._lock:
+            clean_id = validate_profile_name(profile_id)
+            if clean_id in self.profiles:
+                raise ValueError(f"Profile '{clean_id}' already exists.")
+            self.profiles[clean_id] = {
+                "name": display_name.strip() if display_name and display_name.strip() else clean_id,
+                "enabled_mods": [],
+            }
+            self.save()
+            return clean_id
 
     def delete_profile(self, profile_id: str) -> None:
         """Delete a profile, ensuring at least one profile always remains."""
-        if profile_id not in self.profiles:
-            raise KeyError(f"Profile '{profile_id}' does not exist.")
-        if len(self.profiles) <= 1:
-            raise ValueError("Cannot delete the last remaining profile.")
-        del self.profiles[profile_id]
-        self.data["save_bindings"] = {
-            s: pid for s, pid in self.save_bindings.items() if pid != profile_id
-        }
-        if self.active_profile == profile_id:
-            self.data["active_profile"] = next(iter(self.profiles))
-        self.save()
+        with self._lock:
+            if profile_id not in self.profiles:
+                raise KeyError(f"Profile '{profile_id}' does not exist.")
+            if len(self.profiles) <= 1:
+                raise ValueError("Cannot delete the last remaining profile.")
+            del self.profiles[profile_id]
+            self.data["save_bindings"] = {
+                s: pid for s, pid in self.save_bindings.items() if pid != profile_id
+            }
+            if self.active_profile == profile_id:
+                self.data["active_profile"] = next(iter(self.profiles))
+            self.save()
 
     def export_profile(self, export_path: str | Path, profile_id: str | None = None) -> None:
         """Export a profile's metadata and enabled mod list to a JSON file."""

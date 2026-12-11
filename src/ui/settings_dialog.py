@@ -39,7 +39,7 @@ class SettingsDialog(ctk.CTkToplevel):
         update_cache_path: Path,
         compat_cache_path: Path,
         icon_cache_dir: Path,
-        on_save: Callable[[str, str, bool, bool, str], None],
+        on_save: Callable[[str, str, bool, int, bool, str], None],
         on_apply_theme: Callable[[str, dict[str, str]], None],
         on_cache_cleared: Callable[[], None] | None = None,
         initial_tab: str = "General",
@@ -159,15 +159,28 @@ class SettingsDialog(ctk.CTkToplevel):
             text="Launch via Steam (enables Steam Overlay)",
             variable=self.steam_var,
             progress_color=COLORS["accent"],
-        ).grid(row=1, column=0, sticky="w", padx=12, pady=(2, 10))
+        ).grid(row=1, column=0, sticky="w", padx=12, pady=(2, 2))
 
         ctk.CTkLabel(
             launch_card,
-            text="Custom Launch Arguments (used when launching SMAPI directly):",
+            text=(
+                "Note: Steam uses your Steam Launch Options (SMAPI if configured) "
+                "even when clicking Vanilla; Mods are still unlinked."
+            ),
             font=font_small(),
             text_color=COLORS["text_muted"],
             anchor="w",
-        ).grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 4))
+            wraplength=520,
+            justify="left",
+        ).grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+
+        ctk.CTkLabel(
+            launch_card,
+            text="Custom Launch Arguments (used when launching directly):",
+            font=font_small(),
+            text_color=COLORS["text_muted"],
+            anchor="w",
+        ).grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 4))
 
         self.args_var = ctk.StringVar(value=launch_args)
         ctk.CTkEntry(
@@ -176,7 +189,7 @@ class SettingsDialog(ctk.CTkToplevel):
             placeholder_text="e.g. --skip-intro",
             fg_color=COLORS["surface"],
             border_color=COLORS["border"],
-        ).grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
+        ).grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 12))
 
         backup_card = ctk.CTkFrame(
             parent,
@@ -199,10 +212,27 @@ class SettingsDialog(ctk.CTkToplevel):
         self.auto_backup_var = ctk.BooleanVar(value=auto_backup_saves)
         ctk.CTkSwitch(
             backup_card,
-            text=f"Auto-backup saves before modded launch (keeps last {max_auto_backups})",
+            text="Auto-backup saves before modded launch (backs up bound farms if set)",
             variable=self.auto_backup_var,
             progress_color=COLORS["accent"],
-        ).grid(row=1, column=0, sticky="w", padx=12, pady=(2, 12))
+        ).grid(row=1, column=0, sticky="w", padx=12, pady=(2, 8))
+
+        keep_row = ctk.CTkFrame(backup_card, fg_color="transparent")
+        keep_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
+        ctk.CTkLabel(
+            keep_row,
+            text="Auto-backups to keep:",
+            font=font_small(),
+            text_color=COLORS["text_muted"],
+        ).pack(side="left", padx=(0, 8))
+        self.max_backups_var = ctk.StringVar(value=str(max(1, max_auto_backups)))
+        ctk.CTkEntry(
+            keep_row,
+            width=64,
+            textvariable=self.max_backups_var,
+            fg_color=COLORS["surface"],
+            border_color=COLORS["border"],
+        ).pack(side="left")
 
     def _build_themes_tab(self, parent: ctk.CTkFrame) -> None:
         parent.grid_columnconfigure(0, weight=1)
@@ -572,10 +602,16 @@ class SettingsDialog(ctk.CTkToplevel):
             )
 
     def _save(self) -> None:
+        raw_keep = self.max_backups_var.get().strip()
+        try:
+            max_keep = max(1, int(raw_keep))
+        except ValueError:
+            max_keep = 5
         self._on_save(
             self.gh_var.get().strip(),
             self.nexus_var.get().strip(),
             bool(self.auto_backup_var.get()),
+            max_keep,
             bool(self.steam_var.get()),
             self.args_var.get().strip(),
         )

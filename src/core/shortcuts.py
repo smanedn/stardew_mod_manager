@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import subprocess
@@ -12,7 +13,29 @@ _SAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
 def get_desktop_dir() -> Path:
-    """Return the user's Desktop directory."""
+    """Return the user's real Desktop directory (OneDrive/XDG aware)."""
+    if sys.platform == "win32":
+        # SHGetFolderPathW(CSIDL_DESKTOPDIRECTORY = 0x0010) respects OneDrive Desktop redirection
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            res = ctypes.windll.shell32.SHGetFolderPathW(None, 0x0010, None, 0, buf)  # type: ignore[attr-defined]
+            if res == 0 and buf.value:
+                return Path(buf.value)
+        except (AttributeError, OSError):
+            pass
+    elif sys.platform != "darwin":
+        user_dirs = Path.home() / ".config" / "user-dirs.dirs"
+        if user_dirs.is_file():
+            try:
+                for line in user_dirs.read_text(encoding="utf-8").splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("XDG_DESKTOP_DIR="):
+                        raw = stripped.split("=", 1)[1].strip().strip('"')
+                        resolved = raw.replace("$HOME", str(Path.home()))
+                        if resolved:
+                            return Path(resolved)
+            except OSError:
+                pass
     return Path.home() / "Desktop"
 
 

@@ -9,11 +9,21 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from src import __version__
+from src.core.archive_utils import safe_extract_zip
+
 SMAPI_LATEST_API = "https://api.github.com/repos/Pathoschild/SMAPI/releases/latest"
+
+_LINUX_TERMINALS: tuple[tuple[str, list[str]], ...] = (
+    ("x-terminal-emulator", ["-e"]),
+    ("gnome-terminal", ["--"]),
+    ("konsole", ["-e"]),
+    ("xfce4-terminal", ["-e"]),
+    ("xterm", ["-e"]),
+)
 
 
 @dataclass(frozen=True)
@@ -31,7 +41,7 @@ def fetch_latest_smapi_release(
     """Fetch the latest SMAPI installer release from GitHub."""
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "SVMM/1.0",
+        "User-Agent": f"SVMM/{__version__}",
     }
     if github_token.strip():
         headers["Authorization"] = f"Bearer {github_token.strip()}"
@@ -56,7 +66,7 @@ def fetch_latest_smapi_release(
                 continue
             name = str(asset.get("name") or "").lower()
             url = str(asset.get("browser_download_url") or "")
-            if name.endswith("-installer.zip") and url:
+            if name.endswith("-installer.zip") and url.startswith("https://"):
                 download_url = url
                 break
 
@@ -67,18 +77,20 @@ def fetch_latest_smapi_release(
 
 def download_and_extract_smapi(download_url: str, dest_dir: Path, timeout: float = 60.0) -> Path:
     """Download SMAPI installer zip into dest_dir and return the extracted installer directory."""
+    if not download_url.startswith("https://"):
+        raise ValueError("Refusing to download SMAPI installer from non-HTTPS URL.")
+
     if dest_dir.exists():
         shutil.rmtree(dest_dir, ignore_errors=True)
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     zip_path = dest_dir / "smapi-installer.zip"
-    req = urllib.request.Request(download_url, headers={"User-Agent": "SVMM/1.0"})
+    req = urllib.request.Request(download_url, headers={"User-Agent": f"SVMM/{__version__}"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         zip_path.write_bytes(resp.read())
 
     extract_root = dest_dir / "extracted"
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(extract_root)
+    safe_extract_zip(zip_path, extract_root)
     zip_path.unlink(missing_ok=True)
 
     # Return directory containing install on Windows.bat (either extract_root or single subdir)
@@ -90,6 +102,15 @@ def download_and_extract_smapi(download_url: str, dest_dir: Path, timeout: float
         ):
             return candidate
     return extract_root
+
+
+def _detect_linux_terminal() -> tuple[str, list[str]] | None:
+    """Return (executable, flag_args) for the first installed Linux terminal emulator."""
+    for exe, flags in _LINUX_TERMINALS:
+        found = shutil.which(exe)
+        if found:
+            return found, flags
+    return None
 
 
 def launch_smapi_installer(installer_dir: Path) -> tuple[bool, str]:
@@ -114,5 +135,12 @@ def launch_smapi_installer(installer_dir: Path) -> tuple[bool, str]:
     if not script.is_file():
         return False, f"Installer script not found in {installer_dir}."
     os.chmod(script, 0o755)
-    subprocess.Popen(["x-terminal-emulator", "-e", str(script)], cwd=str(installer_dir))
+    terminal = _detect_linux_terminal()
+    if terminal is None:
+        return (
+            False,
+            f"No supported terminal emulator found. Run '{script}' manually in a terminal.",
+        )
+    term_exe, term_flags = terminal
+    subprocess.Popen([term_exe, *term_flags, str(script)], cwd=str(installer_dir))
     return True, "Launched official SMAPI Linux installer."

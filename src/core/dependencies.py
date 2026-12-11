@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from src.core.mod_scanner import ModInfo
-from src.core.updater import is_newer_version
+from src.core.versioning import is_newer_version
 
 
 @dataclass(frozen=True)

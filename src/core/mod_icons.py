@@ -12,9 +12,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from src import __version__
 from src.core.mod_scanner import ModInfo
 
-_NEXUS_KEY_RE = re.compile(r"^\s*Nexus\s*:\s*(\d+)\s*$", re.IGNORECASE)
+_NEXUS_KEY_RE = re.compile(r"^\s*Nexus\s*:\s*(\d+)(?:@.*)?\s*$", re.IGNORECASE)
 
 _LOCAL_ICON_CANDIDATES = (
     "icon.png",
@@ -129,7 +130,8 @@ def get_cached_icon_path(mod: ModInfo, cache_dir: Path) -> Path | None:
         nexus_cached = cache_dir / f"nexus_{nexus_id}.png"
         if nexus_cached.is_file():
             return nexus_cached
-    folder_cached = cache_dir / f"{mod.folder_name}.png"
+    safe_folder = mod.folder_name.replace("/", "__").replace("\\", "__")
+    folder_cached = cache_dir / f"{safe_folder}.png"
     if folder_cached.is_file():
         return folder_cached
     return None
@@ -173,7 +175,7 @@ def fetch_nexus_mod_thumbnail(
         headers={
             "apikey": api_key.strip(),
             "Accept": "application/json",
-            "User-Agent": "SVMM/0.8",
+            "User-Agent": f"SVMM/{__version__}",
         },
     )
     try:
@@ -186,7 +188,7 @@ def fetch_nexus_mod_thumbnail(
     if not isinstance(picture_url, str) or not picture_url.startswith(("http://", "https://")):
         return None
 
-    img_req = urllib.request.Request(picture_url, headers={"User-Agent": "SVMM/0.8"})
+    img_req = urllib.request.Request(picture_url, headers={"User-Agent": f"SVMM/{__version__}"})
     try:
         with urllib.request.urlopen(img_req, timeout=timeout) as img_resp:
             raw_bytes = img_resp.read()

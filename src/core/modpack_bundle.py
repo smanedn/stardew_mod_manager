@@ -6,27 +6,24 @@ import json
 import shutil
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.core.archive_utils import safe_extract_zip
 from src.core.config import ConfigManager, validate_profile_name
 
 BUNDLE_MANIFEST_NAME = "svmm_modpack.json"
 
 
-def _validate_member(member_name: str, stage_root: Path) -> Path:
-    if not member_name or member_name.startswith(("/", "\\")):
-        raise ValueError(f"Unsafe archive path: {member_name}")
-    if len(member_name) >= 2 and member_name[1] == ":" and member_name[0].isalpha():
-        raise ValueError(f"Unsafe archive path: {member_name}")
-    parts = [p for p in member_name.replace("\\", "/").split("/") if p not in ("", ".")]
-    if any(p == ".." for p in parts):
-        raise ValueError(f"Unsafe archive path traversal: {member_name}")
-    target = (stage_root / Path(*parts)).resolve()
-    root_resolved = stage_root.resolve()
-    if target != root_resolved and not target.is_relative_to(root_resolved):
-        raise ValueError(f"Unsafe archive path escapes staging directory: {member_name}")
-    return target
+@dataclass(frozen=True)
+class ExtractedModpackBundle:
+    """Result of extracting a modpack bundle onto disk before registering it in config."""
+
+    profile_id: str
+    display_name: str
+    enabled_mods: tuple[str, ...]
+    modpack_dir: Path
 
 
 def export_modpack_bundle(
@@ -62,29 +59,25 @@ def export_modpack_bundle(
     return out_zip
 
 
-def import_modpack_bundle(
+def extract_modpack_bundle(
     bundle_zip: str | Path,
     modpacks_root: str | Path,
-    config_manager: ConfigManager,
-) -> str:
-    """Import a .zip modpack bundle into modpacks_root and register its profile."""
+    existing_profile_ids: set[str] | list[str] | tuple[str, ...] = (),
+) -> ExtractedModpackBundle:
+    """Extract a .zip modpack bundle to disk without mutating ConfigManager."""
     archive_path = Path(bundle_zip)
     if not archive_path.is_file():
         raise FileNotFoundError(f"Bundle archive not found: {archive_path}")
     if not zipfile.is_zipfile(archive_path):
         raise ValueError(f"Not a valid .zip modpack bundle: {archive_path.name}")
 
+    existing_ids = set(existing_profile_ids)
+    root = Path(modpacks_root)
+    root.mkdir(parents=True, exist_ok=True)
+
     with tempfile.TemporaryDirectory() as tmp_dir:
         stage = Path(tmp_dir)
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            validated = [(info, _validate_member(info.filename, stage)) for info in zf.infolist()]
-            for info, target in validated:
-                if info.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                else:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with zf.open(info, "r") as src, target.open("wb") as dst:
-                        shutil.copyfileobj(src, dst)
+        safe_extract_zip(archive_path, stage)
 
         manifest_file = stage / BUNDLE_MANIFEST_NAME
         if manifest_file.is_file():
@@ -109,11 +102,11 @@ def import_modpack_bundle(
         clean_base = validate_profile_name(base_id)
         candidate = clean_base
         idx = 1
-        while candidate in config_manager.profiles:
+        while candidate in existing_ids or (root / candidate).exists():
             candidate = f"{clean_base}_{idx}"
             idx += 1
 
-        dest_modpack = Path(modpacks_root) / candidate
+        dest_modpack = root / candidate
         dest_modpack.mkdir(parents=True, exist_ok=True)
         if mods_src.is_dir():
             for item in mods_src.iterdir():
@@ -123,6 +116,25 @@ def import_modpack_bundle(
                 else:
                     shutil.copy2(item, target)
 
-        config_manager.create_profile(candidate, display_name or candidate)
-        config_manager.set_enabled_mods(enabled_mods, candidate)
-        return candidate
+        return ExtractedModpackBundle(
+            profile_id=candidate,
+            display_name=display_name or candidate,
+            enabled_mods=tuple(enabled_mods),
+            modpack_dir=dest_modpack,
+        )
+
+
+def import_modpack_bundle(
+    bundle_zip: str | Path,
+    modpacks_root: str | Path,
+    config_manager: ConfigManager,
+) -> str:
+    """Import a .zip modpack bundle into modpacks_root and register its profile."""
+    extracted = extract_modpack_bundle(
+        bundle_zip,
+        modpacks_root,
+        existing_profile_ids=set(config_manager.profiles.keys()),
+    )
+    config_manager.create_profile(extracted.profile_id, extracted.display_name)
+    config_manager.set_enabled_mods(list(extracted.enabled_mods), extracted.profile_id)
+    return extracted.profile_id

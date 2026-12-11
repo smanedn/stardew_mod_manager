@@ -136,3 +136,33 @@ def test_import_invalid_profile_raises(tmp_path: Path) -> None:
     bad_file.write_text("[1, 2, 3]", encoding="utf-8")
     with pytest.raises(ValueError):
         cfg.import_profile(bad_file)
+
+
+def test_config_max_auto_backups_setter_and_atomic_concurrent_saves(tmp_path: Path) -> None:
+    import threading
+
+    cfg_path = tmp_path / "config.json"
+    cfg = ConfigManager(cfg_path)
+    cfg.max_auto_backups = 10
+    assert cfg.max_auto_backups == 10
+    with pytest.raises(ValueError):
+        cfg.max_auto_backups = 0
+
+    errors: list[Exception] = []
+
+    def worker(idx: int) -> None:
+        try:
+            cfg.create_profile(f"Pack_{idx}")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    reloaded = ConfigManager(cfg_path)
+    for i in range(6):
+        assert f"Pack_{i}" in reloaded.profiles

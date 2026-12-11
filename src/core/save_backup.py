@@ -8,9 +8,12 @@ import shutil
 import sys
 import tempfile
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+from src.core.archive_utils import safe_extract_zip
 
 
 @dataclass(frozen=True)
@@ -42,8 +45,9 @@ def create_save_backup(
     saves_dir: str | Path,
     backups_root: str | Path,
     label: str = "",
+    selected_farms: Iterable[str] | None = None,
 ) -> Path:
-    """Create a timestamped .zip backup of saves_dir inside backups_root."""
+    """Create a timestamped .zip backup of saves_dir (or selected farm subfolders)."""
     src_dir = Path(saves_dir)
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Saves folder not found: {src_dir}")
@@ -61,10 +65,20 @@ def create_save_backup(
         archive_path = dest_root / f"{stem}_{idx}.zip"
         idx += 1
 
+    selected_set = {f for f in selected_farms if f} if selected_farms is not None else None
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for item in src_dir.rglob("*"):
-            if item.is_file():
-                zf.write(item, item.relative_to(src_dir).as_posix())
+        if selected_set is not None:
+            for farm_folder in sorted(selected_set):
+                farm_dir = src_dir / farm_folder
+                if not farm_dir.is_dir():
+                    continue
+                for item in farm_dir.rglob("*"):
+                    if item.is_file():
+                        zf.write(item, item.relative_to(src_dir).as_posix())
+        else:
+            for item in src_dir.rglob("*"):
+                if item.is_file():
+                    zf.write(item, item.relative_to(src_dir).as_posix())
 
     return archive_path
 
@@ -92,21 +106,6 @@ def list_save_backups(backups_root: str | Path) -> list[SaveBackupInfo]:
     return backups
 
 
-def _validate_member(member_name: str, dest_dir: Path) -> Path:
-    if not member_name or member_name.startswith(("/", "\\")):
-        raise ValueError(f"Unsafe archive path: {member_name}")
-    if len(member_name) >= 2 and member_name[1] == ":" and member_name[0].isalpha():
-        raise ValueError(f"Unsafe archive path: {member_name}")
-    parts = [p for p in member_name.replace("\\", "/").split("/") if p not in ("", ".")]
-    if any(p == ".." for p in parts):
-        raise ValueError(f"Unsafe archive path traversal: {member_name}")
-    target = (dest_dir / Path(*parts)).resolve()
-    root_resolved = dest_dir.resolve()
-    if target != root_resolved and not target.is_relative_to(root_resolved):
-        raise ValueError(f"Unsafe archive path escapes target: {member_name}")
-    return target
-
-
 def restore_save_backup(backup_zip: str | Path, saves_dir: str | Path) -> None:
     """Safely restore a .zip save backup into saves_dir."""
     archive_path = Path(backup_zip)
@@ -117,15 +116,7 @@ def restore_save_backup(backup_zip: str | Path, saves_dir: str | Path) -> None:
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         stage = Path(tmp_dir)
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            validated = [(info, _validate_member(info.filename, stage)) for info in zf.infolist()]
-            for info, target in validated:
-                if info.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                else:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with zf.open(info, "r") as src, target.open("wb") as dst:
-                        shutil.copyfileobj(src, dst)
+        safe_extract_zip(archive_path, stage)
 
         if dest_dir.exists():
             shutil.rmtree(dest_dir)

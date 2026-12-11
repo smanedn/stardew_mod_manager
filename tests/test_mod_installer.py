@@ -107,3 +107,49 @@ def test_parse_dropped_archive_paths_handles_braces_and_filters_extensions(
     raw = f"{{{zip_spaces}}} {mod_7z} {mod_rar} {ignored_txt} {tmp_path / 'missing.zip'}"
     parsed = parse_dropped_archive_paths(raw)
     assert parsed == [zip_spaces, mod_7z, mod_rar]
+
+
+def test_install_mod_archive_preserves_config_json_on_update(tmp_path: Path) -> None:
+    modpack = tmp_path / "modpacks" / "Default"
+    existing = modpack / "MyMod"
+    existing.mkdir(parents=True)
+    (existing / "manifest.json").write_text(
+        '{"Name": "MyMod", "UniqueID": "Author.MyMod", "Version": "1.0.0"}', encoding="utf-8"
+    )
+    (existing / "config.json").write_text('{"CheatMode": true}', encoding="utf-8")
+
+    update_zip = tmp_path / "MyMod-2.0.zip"
+    with zipfile.ZipFile(update_zip, "w") as zf:
+        zf.writestr(
+            "MyMod/manifest.json",
+            '{"Name": "MyMod", "UniqueID": "Author.MyMod", "Version": "2.0.0"}',
+        )
+        zf.writestr("MyMod/MyMod.dll", "v2-binary")
+
+    installed = install_mod_archive(update_zip, modpack)
+    assert installed == ["MyMod"]
+    assert '"2.0.0"' in (existing / "manifest.json").read_text(encoding="utf-8")
+    assert (existing / "config.json").read_text(encoding="utf-8") == '{"CheatMode": true}'
+
+
+def test_install_mod_archive_replaces_nested_mod_in_place_by_unique_id(tmp_path: Path) -> None:
+    modpack = tmp_path / "modpacks" / "Default"
+    nested = modpack / "BigPack" / "[CP] SubMod"
+    nested.mkdir(parents=True)
+    (nested / "manifest.json").write_text(
+        '{"Name": "SubMod", "UniqueID": "Author.SubMod", "Version": "1.0.0"}', encoding="utf-8"
+    )
+    (nested / "config.json").write_text('{"Season": "Fall"}', encoding="utf-8")
+
+    update_zip = tmp_path / "SubMod-2.0.zip"
+    with zipfile.ZipFile(update_zip, "w") as zf:
+        zf.writestr(
+            "[CP] SubMod/manifest.json",
+            '{"Name": "SubMod", "UniqueID": "Author.SubMod", "Version": "2.0.0"}',
+        )
+
+    installed = install_mod_archive(update_zip, modpack)
+    assert installed == ["BigPack/[CP] SubMod"]
+    assert not (modpack / "[CP] SubMod").exists()
+    assert '"2.0.0"' in (nested / "manifest.json").read_text(encoding="utf-8")
+    assert (nested / "config.json").read_text(encoding="utf-8") == '{"Season": "Fall"}'

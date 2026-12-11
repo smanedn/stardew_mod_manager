@@ -67,3 +67,18 @@ def test_prune_auto_backups_keeps_manual_and_newest_auto(tmp_path: Path) -> None
     remaining = {b.name for b in list_save_backups(backups)}
     assert manual.name in remaining
     assert auto_files[3].name in remaining and auto_files[4].name in remaining
+
+
+def test_create_save_backup_supports_selected_farms_subset(tmp_path: Path) -> None:
+    saves_dir = tmp_path / "Saves"
+    (saves_dir / "FarmA_111").mkdir(parents=True)
+    (saves_dir / "FarmA_111" / "SaveGameInfo").write_text("A", encoding="utf-8")
+    (saves_dir / "FarmB_222").mkdir(parents=True)
+    (saves_dir / "FarmB_222" / "SaveGameInfo").write_text("B", encoding="utf-8")
+
+    archive = create_save_backup(
+        saves_dir, tmp_path / "backups", label="auto", selected_farms=["FarmA_111"]
+    )
+    with zipfile.ZipFile(archive, "r") as zf:
+        names = zf.namelist()
+    assert names == ["FarmA_111/SaveGameInfo"]

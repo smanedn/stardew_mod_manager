@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from src.core.shortcuts import build_shortcut_target, create_modpack_shortcut
+from src.core.shortcuts import build_shortcut_target, create_modpack_shortcut, get_desktop_dir
 
 
 def test_build_shortcut_target_frozen_and_script(tmp_path: Path) -> None:
@@ -36,3 +36,9 @@ def test_create_modpack_shortcut_writes_file(tmp_path: Path) -> None:
     )
     assert created.is_file()
     assert created.parent == tmp_path
+
+
+def test_get_desktop_dir_returns_path() -> None:
+    desktop = get_desktop_dir()
+    assert isinstance(desktop, Path)
+    assert str(desktop)

@@ -22,6 +22,15 @@ def test_extract_nexus_mod_id() -> None:
     )
     assert extract_nexus_mod_id(mod) == "4"
 
+    submod = ModInfo(
+        folder_name="Pack/Sub",
+        name="Sub",
+        version="1.0.0",
+        path=Path("Pack/Sub"),
+        update_keys=("Nexus:1915@Main",),
+    )
+    assert extract_nexus_mod_id(submod) == "1915"
+
 
 def test_load_mod_icon_uses_local_icon_or_monogram_fallback(tmp_path: Path) -> None:
     mod_dir = tmp_path / "SampleMod"

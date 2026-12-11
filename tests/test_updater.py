@@ -248,3 +248,31 @@ def test_check_smapi_update_detects_newer_release(
     res = check_smapi_update("4.1.10", cache_path=cache_file)
     assert res == ("4.2.0", "https://github.com/Pathoschild/SMAPI/releases/tag/4.2.0")
     assert check_smapi_update("4.2.0", cache_path=cache_file) is None
+
+
+def test_update_checker_parallel_preserves_order_and_prerelease_rules(tmp_path: Path) -> None:
+    mods = [
+        ModInfo(
+            folder_name=f"Mod{i}",
+            name=f"Mod {i}",
+            version="1.0.0",
+            path=tmp_path / f"Mod{i}",
+            update_keys=(f"GitHub:owner/mod-{i}",),
+        )
+        for i in range(4)
+    ]
+    provider = _FakeProvider(
+        {
+            "GitHub:owner/mod-0": ("1.0.0-beta.1", "https://example.com/0"),
+            "GitHub:owner/mod-1": ("1.1.0", "https://example.com/1"),
+            "GitHub:owner/mod-2": ("1.0.0", "https://example.com/2"),
+            "GitHub:owner/mod-3": ("2.0.0-rc.1", "https://example.com/3"),
+        }
+    )
+    checker = UpdateChecker(providers=[provider], max_workers=4)
+    results = checker.check_mods(mods)
+    assert [r.folder_name for r in results] == ["Mod0", "Mod1", "Mod2", "Mod3"]
+    assert not results[0].has_update  # 1.0.0-beta.1 is NOT newer than 1.0.0
+    assert results[1].has_update
+    assert not results[2].has_update
+    assert results[3].has_update  # 2.0.0-rc.1 IS newer than 1.0.0

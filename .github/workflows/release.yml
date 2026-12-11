@@ -36,14 +36,19 @@ jobs:
             --name SVModManager `
             main.py
 
-      - name: Package release archive
+      - name: Package release archive & SHA256 checksum
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          Compress-Archive -Path "dist\SVModManager.exe" -DestinationPath "SVModManager-$tag-windows-x64.zip"
+          $zipName = "SVModManager-$tag-windows-x64.zip"
+          Compress-Archive -Path "dist\SVModManager.exe" -DestinationPath $zipName
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipName).Hash.ToLower()
+          "$hash  $zipName" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: SVModManager-*-windows-x64.zip
+          files: |
+            SVModManager-*-windows-x64.zip
+            SHA256SUMS.txt
           generate_release_notes: true

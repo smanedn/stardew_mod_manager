@@ -6,15 +6,9 @@ import json
 import urllib.error
 import urllib.request
 
+from src.core.versioning import is_newer_version
+
 SVMM_RELEASES_API = "https://api.github.com/repos/smanedn/stardew_mod_manager/releases/latest"
-
-
-def _parse_semver(ver: str) -> tuple[int, ...]:
-    parts: list[int] = []
-    for piece in ver.lstrip("vV").strip().split("."):
-        digits = "".join(ch for ch in piece if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts)
 
 
 def check_svmm_update(
@@ -45,6 +39,6 @@ def check_svmm_update(
     if not tag or not html_url:
         return None
 
-    if _parse_semver(tag) > _parse_semver(current_version):
+    if is_newer_version(current_version, tag):
         return tag, html_url
     return None

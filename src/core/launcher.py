@@ -104,7 +104,9 @@ def launch_game(
             return False, f"Failed to launch via Steam: {exc}"
         return True, f"Launched {label} via Steam."
 
-    extra_args = shlex.split(launch_args) if launch_args.strip() else []
+    extra_args = (
+        shlex.split(launch_args, posix=(sys.platform != "win32")) if launch_args.strip() else []
+    )
     try:
         subprocess.Popen([str(exe_path), *extra_args], cwd=str(game_dir))
     except OSError as exc:
