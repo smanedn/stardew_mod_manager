@@ -5,12 +5,21 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 IS_FROZEN = getattr(sys, "frozen", False)
 PROJECT_ROOT = (
     Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent
 )
+
+
+def _ensure_std_streams() -> None:
+    """Ensure sys.stdout and sys.stderr are writable under pythonw.exe / --windowed builds."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
 
 def _ensure_venv() -> None:
@@ -29,21 +38,36 @@ def _ensure_venv() -> None:
     if in_venv:
         return
 
-    candidates = (
-        [venv_dir / "Scripts" / "pythonw.exe", venv_dir / "Scripts" / "python.exe"]
-        if sys.platform == "win32"
-        else [venv_dir / "bin" / "python"]
+    is_windowless = sys.platform == "win32" and (
+        sys.stderr is None or Path(sys.executable).name.lower() == "pythonw.exe"
     )
+    if sys.platform == "win32":
+        candidates = (
+            [venv_dir / "Scripts" / "pythonw.exe", venv_dir / "Scripts" / "python.exe"]
+            if is_windowless
+            else [venv_dir / "Scripts" / "python.exe", venv_dir / "Scripts" / "pythonw.exe"]
+        )
+    else:
+        candidates = [venv_dir / "bin" / "python"]
+
     for python_bin in candidates:
         if python_bin.is_file():
-            subprocess.Popen(
+            if is_windowless:
+                subprocess.Popen(
+                    [str(python_bin), str(Path(__file__).resolve()), *sys.argv[1:]],
+                    cwd=str(PROJECT_ROOT),
+                )
+                sys.exit(0)
+            result = subprocess.run(
                 [str(python_bin), str(Path(__file__).resolve()), *sys.argv[1:]],
                 cwd=str(PROJECT_ROOT),
+                check=False,
             )
-            sys.exit(0)
+            sys.exit(result.returncode)
 
 
 _ensure_venv()
+_ensure_std_streams()
 os.chdir(PROJECT_ROOT)
 
 import customtkinter as ctk
@@ -99,5 +123,33 @@ def main() -> None:
     app.mainloop()
 
 
+def _run_with_crash_report() -> None:
+    try:
+        main()
+    except Exception:  # noqa: BLE001
+        tb = traceback.format_exc()
+        crash_log = PROJECT_ROOT / "SVMM_Data" / "crash.log"
+        try:
+            crash_log.parent.mkdir(parents=True, exist_ok=True)
+            crash_log.write_text(tb, encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror(
+                "SVMM Startup Error",
+                f"Stardew Valley Mod Manager failed to start.\n\n"
+                f"Details saved to: {crash_log}\n\n{tb[-800:]}",
+            )
+            root.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
 if __name__ == "__main__":
-    main()
+    _run_with_crash_report()
