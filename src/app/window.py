@@ -1,4 +1,4 @@
-"""Main SVMM window wiring UI panels, themes, IPC, and domain controllers."""
+"""Main SVMM window wiring Switch Console & Classic UI layouts, themes, IPC, and controllers."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import sys
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import filedialog
+from typing import Literal
 
 import customtkinter as ctk
 
@@ -49,12 +50,15 @@ from src.ui.profile_sidebar import ProfileSidebar
 from src.ui.save_backup_dialog import SaveBackupDialog
 from src.ui.settings_dialog import SettingsDialog
 from src.ui.smapi_log_dialog import SmapiLogDialog
+from src.ui.switch.footer_bar import SwitchFooterBar
+from src.ui.switch.home_view import SwitchHomeView
+from src.ui.switch.top_bar import SwitchTopBar
 from src.ui.theme import COLORS, SPACING, apply_theme
 from src.ui.top_bar import TopBar
 
 
 class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
-    """Main application window coordinating UI panels and domain controllers."""
+    """Main application window supporting live-switchable Switch Console and Classic layouts."""
 
     def __init__(self, paths: AppPaths) -> None:
         super().__init__()
@@ -71,13 +75,18 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
         self.configure(fg_color=COLORS["bg_app"])
         self._set_app_icon()
         if sys.platform == "win32":
-            # Override customtkinter's delayed default titlebar icon
             self.after(250, self._set_app_icon)
 
         self.paths.ensure_base_dirs()
         self.config_manager = ConfigManager(self.paths.config_file)
         apply_theme(self.config_manager.theme, self.config_manager.custom_theme)
         self.configure(fg_color=COLORS["bg_app"])
+
+        self._switch_view: Literal["home", "mods"] = "home"
+        self.sidebar: ProfileSidebar | SwitchHomeView
+        self.top_bar: TopBar | SwitchTopBar
+        self.mod_list: ModListPanel
+        self.launch_bar: LaunchBar | SwitchFooterBar
 
         # Domain controllers
         self.profiles = ProfileController(self)
@@ -105,6 +114,10 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
         self.updates.check_svmm_update_async()
         self._maybe_show_onboarding()
 
+    @property
+    def is_switch_layout(self) -> bool:
+        return self.config_manager.ui_layout == "switch"
+
     def safe_ui(self, callback: Callable[[], None]) -> None:
         """Schedule callback on the Tk main loop, silently skipping if window is closed."""
 
@@ -118,21 +131,60 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
 
         try:
             self.after(0, _guarded)
-        except tk.TclError:
+        except (tk.TclError, RuntimeError):
             pass
 
     def set_status(self, message: str, level: str = "info", auto_clear_ms: int = 0) -> None:
-        """Safely update the LaunchBar status text."""
+        """Safely update the active footer/launch bar status text."""
         if hasattr(self, "launch_bar") and self.launch_bar.winfo_exists():
             self.launch_bar.set_status(message, level=level, auto_clear_ms=auto_clear_ms)
 
+    def set_launch_busy(self, busy: bool) -> None:
+        """Disable/enable launch controls across active layout panels."""
+        if hasattr(self, "launch_bar") and self.launch_bar.winfo_exists():
+            self.launch_bar.set_busy(busy)
+        if isinstance(self.sidebar, SwitchHomeView) and self.sidebar.winfo_exists():
+            self.sidebar.set_busy(busy)
+
+    def set_bound_farms(self, farm_labels: list[str]) -> None:
+        """Update bound farm badges in TopBar and SwitchHomeView."""
+        self.top_bar.set_bound_farms(farm_labels)
+        if isinstance(self.sidebar, SwitchHomeView):
+            self.sidebar.set_bound_farms(farm_labels)
+
     def _on_close(self) -> None:
+        self._cancel_layout_timers()
         self._ipc_server.stop()
         self.destroy()
 
+    def _cancel_layout_timers(self) -> None:
+        for attr in ("mod_list", "top_bar", "launch_bar"):
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            cancel_fn = getattr(widget, "cancel_pending_tasks", None)
+            if callable(cancel_fn):
+                cancel_fn()
+            toast_id = getattr(widget, "_toast_after_id", None)
+            if toast_id is not None:
+                try:
+                    widget.after_cancel(toast_id)
+                except tk.TclError:
+                    pass
+                widget._toast_after_id = None
+
     def _build_layout(self) -> None:
+        if self.is_switch_layout:
+            self._build_switch_layout()
+        else:
+            self._build_classic_layout()
+
+    def _build_classic_layout(self) -> None:
+        self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=0)
         self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=0)
 
         self.sidebar = ProfileSidebar(
             self,
@@ -169,6 +221,7 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
             on_path_change=self.on_game_path_changed,
             on_browse=self._browse_game_path,
             on_install_smapi=self.updates.install_or_update_smapi,
+            on_switch_layout=lambda: self.switch_ui_layout("switch"),
         )
         self.top_bar.grid(
             row=0,
@@ -192,6 +245,8 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
             on_check_compat=self.updates.check_smapi_compat,
             on_bulk_uninstall=self.mods.bulk_uninstall_mods,
             icon_cache_dir=self.paths.mod_icons_dir,
+            initial_view_mode=self.config_manager.mod_view_mode,
+            on_view_mode_change=self._on_mod_view_mode_changed,
         )
         self.mod_list.grid(
             row=1,
@@ -214,6 +269,112 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
             pady=(SPACING["sm"], SPACING["lg"]),
         )
 
+    def _build_switch_layout(self) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=0)
+        self.grid_rowconfigure(0, weight=0)
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=0)
+
+        self.top_bar = SwitchTopBar(
+            self,
+            version=__version__,
+            logo_path=self.paths.logo_file,
+            initial_path=self.config_manager.game_path,
+            on_browse=self._browse_game_path,
+            on_go_home=self._show_switch_home,
+            on_switch_to_classic=lambda: self.switch_ui_layout("classic"),
+            on_install_smapi=self.updates.install_or_update_smapi,
+        )
+        self.top_bar.grid(row=0, column=0, sticky="ew")
+
+        self.sidebar = SwitchHomeView(
+            self,
+            modpacks_dir=self.paths.modpacks_dir,
+            icon_cache_dir=self.paths.mod_icons_dir,
+            on_select=self.profiles.select_profile,
+            on_open_mods=self._show_switch_mods,
+            on_create=self.profiles.create_profile,
+            on_delete=self.profiles.delete_active_profile,
+            on_import=self.profiles.import_profile,
+            on_export=self.profiles.export_profile,
+            on_duplicate=self.profiles.duplicate_profile,
+            on_share_modlist=self.profiles.share_modlist,
+            on_launch_modded=self.launcher.launch_modded,
+            on_launch_vanilla=self.launcher.launch_vanilla,
+            on_open_nexus=self.mods.open_nexus_dialog,
+            on_open_saves=self._open_save_backups,
+            on_open_smapi_log=self._open_smapi_log,
+            on_open_settings=lambda: self._open_settings("General"),
+            on_open_themes=lambda: self._open_settings("Themes"),
+            on_export_bundle=self.profiles.export_bundle,
+            on_import_bundle=self.profiles.import_bundle,
+            on_rename=self.profiles.rename_active_profile,
+            on_coop_check=self.profiles.coop_parity_check,
+            on_open_modpack_folder=self.profiles.open_modpack_folder,
+            on_create_shortcut=self.profiles.create_shortcut,
+            on_save_config_preset=self.profiles.save_config_preset,
+            on_restore_config_preset=self.profiles.restore_config_preset,
+            on_open_asset_conflicts=self.mods.open_asset_conflicts,
+            on_open_trash=self.mods.open_trash_bin,
+            on_open_onboarding=self._open_onboarding,
+        )
+
+        self.mod_list = ModListPanel(
+            self,
+            on_toggle=self.mods.on_mods_toggled,
+            on_refresh=self.mods.refresh_mods,
+            on_install_zip=self.mods.install_zip,
+            on_install_nexus=self.mods.open_nexus_dialog,
+            on_check_updates=self.updates.check_mod_updates,
+            on_show_details=self.mods.show_mod_details,
+            on_update_mod=self.updates.update_single_mod,
+            on_update_all=self.updates.update_all_mods,
+            on_fix_deps=self.mods.fix_missing_dependencies,
+            on_check_compat=self.updates.check_smapi_compat,
+            on_bulk_uninstall=self.mods.bulk_uninstall_mods,
+            icon_cache_dir=self.paths.mod_icons_dir,
+            initial_view_mode=self.config_manager.mod_view_mode,
+            on_view_mode_change=self._on_mod_view_mode_changed,
+        )
+
+        self.launch_bar = SwitchFooterBar(
+            self,
+            on_launch_modded=self.launcher.launch_modded,
+            on_launch_vanilla=self.launcher.launch_vanilla,
+        )
+        self.launch_bar.grid(row=2, column=0, sticky="ew")
+
+        if self._switch_view == "mods":
+            self._show_switch_mods()
+        else:
+            self._show_switch_home()
+
+    def _show_switch_home(self) -> None:
+        if not self.is_switch_layout:
+            return
+        self._switch_view = "home"
+        self.mod_list.grid_remove()
+        self.sidebar.grid(row=1, column=0, sticky="nsew")
+        if isinstance(self.top_bar, SwitchTopBar):
+            self.top_bar.set_view_mode(False)
+        if isinstance(self.launch_bar, SwitchFooterBar):
+            self.launch_bar.set_view_mode(False)
+
+    def _show_switch_mods(self) -> None:
+        if not self.is_switch_layout:
+            return
+        self._switch_view = "mods"
+        self.sidebar.grid_remove()
+        self.mod_list.grid(row=1, column=0, sticky="nsew", padx=SPACING["lg"], pady=(4, 8))
+        if isinstance(self.top_bar, SwitchTopBar):
+            self.top_bar.set_view_mode(True)
+        if isinstance(self.launch_bar, SwitchFooterBar):
+            self.launch_bar.set_view_mode(True)
+
+    def _on_mod_view_mode_changed(self, mode: str) -> None:
+        self.config_manager.mod_view_mode = mode
+
     def _set_app_icon(self) -> None:
         if sys.platform == "win32" and self.paths.icon_file.is_file():
             try:
@@ -228,19 +389,63 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
             except tk.TclError:
                 pass
 
+    def _is_typing_in_entry(self) -> bool:
+        focused = self.focus_get()
+        return isinstance(focused, (tk.Entry, tk.Text))
+
     def _bind_shortcuts(self) -> None:
-        self.bind("<Control-f>", lambda _e: self.mod_list.focus_search())
-        self.bind("<Escape>", lambda _e: self.mod_list.clear_search())
+        self.bind("<Control-f>", self._on_ctrl_f)
+        self.bind("<Escape>", self._on_escape)
         self.bind("<F5>", lambda _e: self.mods.refresh_mods())
+        self.bind("<Left>", self._on_arrow_left)
+        self.bind("<Right>", self._on_arrow_right)
+        self.bind("<Return>", self._on_enter_key)
+
+    def _on_ctrl_f(self, _event: object) -> None:
+        if self.is_switch_layout and self._switch_view == "home":
+            self._show_switch_mods()
+        self.mod_list.focus_search()
+
+    def _on_escape(self, _event: object) -> None:
+        if self.mod_list.search_var.get():
+            self.mod_list.clear_search()
+        elif self.is_switch_layout and self._switch_view == "mods":
+            self._show_switch_home()
+
+    def _on_arrow_left(self, _event: object) -> None:
+        if (
+            self.is_switch_layout
+            and self._switch_view == "home"
+            and isinstance(self.sidebar, SwitchHomeView)
+            and not self._is_typing_in_entry()
+        ):
+            self.sidebar.select_prev_profile()
+
+    def _on_arrow_right(self, _event: object) -> None:
+        if (
+            self.is_switch_layout
+            and self._switch_view == "home"
+            and isinstance(self.sidebar, SwitchHomeView)
+            and not self._is_typing_in_entry()
+        ):
+            self.sidebar.select_next_profile()
+
+    def _on_enter_key(self, _event: object) -> None:
+        if self.is_switch_layout and self._switch_view == "home" and not self._is_typing_in_entry():
+            self._show_switch_mods()
 
     def _setup_drag_and_drop(self) -> None:
         if not _HAS_DND:
             return
-        try:
-            self.mod_list.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
-            self.mod_list.dnd_bind("<<Drop>>", self.mods.on_files_dropped)  # type: ignore[attr-defined]
-        except (tk.TclError, AttributeError):
-            pass
+        targets: list[object] = [self.mod_list]
+        if isinstance(self.sidebar, SwitchHomeView):
+            targets.append(self.sidebar)
+        for target in targets:
+            try:
+                target.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
+                target.dnd_bind("<<Drop>>", self.mods.on_files_dropped)  # type: ignore[attr-defined]
+            except (tk.TclError, AttributeError):
+                pass
 
     def validate_game_path(self, path: str) -> None:
         has_vanilla, has_smapi, msg = validate_game_path(path)
@@ -330,6 +535,8 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
                 "Cleared update cache.", level="info", auto_clear_ms=3000
             ),
             initial_tab=initial_tab,
+            current_layout=self.config_manager.ui_layout,
+            on_change_layout=self.switch_ui_layout,
         )
 
     def _save_settings(
@@ -349,38 +556,14 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
         self.config_manager.launch_args = launch_args
         self.set_status("Saved settings.", level="success", auto_clear_ms=3000)
 
-    def _apply_and_refresh_theme(self, theme_name: str, custom_theme: dict[str, str]) -> None:
-        if hasattr(self, "mod_list"):
-            cancel_fn = getattr(self.mod_list, "cancel_pending_tasks", None)
-            if callable(cancel_fn):
-                cancel_fn()
-            else:
-                for timer_attr in ("_search_after_id", "_icon_batch_after_id"):
-                    after_id = getattr(self.mod_list, timer_attr, None)
-                    if after_id is not None:
-                        try:
-                            self.mod_list.after_cancel(after_id)
-                        except tk.TclError:
-                            pass
-                        setattr(self.mod_list, timer_attr, None)
-
-        if hasattr(self, "launch_bar") and self.launch_bar._toast_after_id is not None:
-            try:
-                self.launch_bar.after_cancel(self.launch_bar._toast_after_id)
-            except tk.TclError:
-                pass
-            self.launch_bar._toast_after_id = None
-
+    def _rebuild_ui_preserving_state(self, status_msg: str) -> None:
+        self._cancel_layout_timers()
         for attr in ("sidebar", "top_bar", "mod_list", "launch_bar"):
             widget = getattr(self, attr, None)
             if widget is not None and widget.winfo_exists():
                 widget.destroy()
 
-        resolved = apply_theme(theme_name, custom_theme)
-        self.config_manager.theme = resolved
-        self.config_manager.custom_theme = custom_theme
         self.configure(fg_color=COLORS["bg_app"])
-
         self._build_layout()
         self._setup_drag_and_drop()
         self.validate_game_path(self.config_manager.game_path)
@@ -391,4 +574,21 @@ class SVModManagerApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore[misc]
         self.mods.refresh_dependency_warnings(set(enabled))
         self.updates.reapply_badges_to_mod_list()
         self.updates.reapply_banners()
-        self.set_status(f"Theme applied: {resolved}", level="success", auto_clear_ms=3000)
+        self.set_status(status_msg, level="success", auto_clear_ms=3000)
+
+    def switch_ui_layout(self, layout: str) -> None:
+        """Live-switch between Nintendo Switch Console UI and Classic Desktop UI."""
+        clean = "switch" if layout == "switch" else "classic"
+        if clean == self.config_manager.ui_layout:
+            return
+        self.config_manager.ui_layout = clean
+        if clean == "switch":
+            self._switch_view = "home"
+        label = "Switch Console" if clean == "switch" else "Classic Desktop"
+        self._rebuild_ui_preserving_state(f"Switched layout to {label} UI.")
+
+    def _apply_and_refresh_theme(self, theme_name: str, custom_theme: dict[str, str]) -> None:
+        resolved = apply_theme(theme_name, custom_theme)
+        self.config_manager.theme = resolved
+        self.config_manager.custom_theme = custom_theme
+        self._rebuild_ui_preserving_state(f"Theme applied: {resolved}")

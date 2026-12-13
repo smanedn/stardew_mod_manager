@@ -21,6 +21,7 @@ class TopBar(ctk.CTkFrame):
         on_browse: Callable[[], None],
         on_open_modpack: Callable[[], None] | None = None,
         on_install_smapi: Callable[[], None] | None = None,
+        on_switch_layout: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(
             master,
@@ -86,6 +87,20 @@ class TopBar(ctk.CTkFrame):
             pady=3,
         )
         self.validation_label.grid(row=0, column=2, sticky="e")
+
+        if on_switch_layout is not None:
+            ctk.CTkButton(
+                header_row,
+                text="Switch UI",
+                height=24,
+                width=80,
+                corner_radius=12,
+                font=font_small(),
+                fg_color=COLORS["accent_soft"],
+                hover_color=COLORS["accent"],
+                text_color=COLORS["text_primary"],
+                command=on_switch_layout,
+            ).grid(row=0, column=3, padx=(8, 0), sticky="e")
 
         # --- Row 1: Game Path Input + Browse ---
         ctk.CTkLabel(

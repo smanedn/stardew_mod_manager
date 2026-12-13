@@ -43,10 +43,12 @@ class SettingsDialog(ctk.CTkToplevel):
         on_apply_theme: Callable[[str, dict[str, str]], None],
         on_cache_cleared: Callable[[], None] | None = None,
         initial_tab: str = "General",
+        current_layout: str = "switch",
+        on_change_layout: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(master)
         self.title("Settings & Themes")
-        self.geometry("620x540")
+        self.geometry("620x590")
         self.resizable(False, False)
         self.configure(fg_color=COLORS["bg_app"])
         self.transient(master)
@@ -58,6 +60,8 @@ class SettingsDialog(ctk.CTkToplevel):
         self._on_save = on_save
         self._on_apply_theme = on_apply_theme
         self._on_cache_cleared = on_cache_cleared
+        self._on_change_layout = on_change_layout
+        self._current_layout = current_layout
         self._selected_theme = current_theme
         self._custom_theme = sanitize_custom_theme(custom_theme)
         self._preset_buttons: dict[str, ctk.CTkButton] = {}
@@ -233,6 +237,56 @@ class SettingsDialog(ctk.CTkToplevel):
             fg_color=COLORS["surface"],
             border_color=COLORS["border"],
         ).pack(side="left")
+
+        layout_card = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["surface_alt"],
+            corner_radius=8,
+            border_width=1,
+            border_color=COLORS["border"],
+        )
+        layout_card.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 8))
+        layout_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            layout_card,
+            text="Interface Layout (switches live)",
+            font=font_bold(),
+            text_color=COLORS["text_primary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+
+        self.layout_seg = ctk.CTkSegmentedButton(
+            layout_card,
+            values=["Switch Console", "Classic Desktop"],
+            height=30,
+            font=font_small(),
+            fg_color=COLORS["surface"],
+            selected_color=COLORS["accent"],
+            selected_hover_color=COLORS["accent_hover"],
+            unselected_color=COLORS["surface"],
+            unselected_hover_color=COLORS["surface_hover"],
+            text_color=COLORS["text_primary"],
+            command=self._on_layout_selected,
+        )
+        self.layout_seg.set(
+            "Switch Console" if self._current_layout == "switch" else "Classic Desktop"
+        )
+        self.layout_seg.grid(row=1, column=0, sticky="w", padx=12, pady=(0, 12))
+
+    def _on_layout_selected(self, label: str) -> None:
+        chosen = "switch" if label == "Switch Console" else "classic"
+        if chosen == self._current_layout:
+            return
+        self._current_layout = chosen
+        if self._on_change_layout is not None:
+            self._on_change_layout(chosen)
+            if self.winfo_exists():
+                self.lift()
+                self.focus_force()
+                self.info_label.configure(
+                    text=f"Switched layout to {label}.", text_color=COLORS["success_text"]
+                )
 
     def _build_themes_tab(self, parent: ctk.CTkFrame) -> None:
         parent.grid_columnconfigure(0, weight=1)

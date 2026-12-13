@@ -73,7 +73,7 @@ class LaunchController:
         launch_args = self.app.config_manager.launch_args
         via_steam = self.app.config_manager.launch_via_steam
 
-        self.app.launch_bar.set_busy(True)
+        self.app.set_launch_busy(True)
         self.app.set_status(f"Syncing '{active}' and launching SMAPI...", level="info")
 
         def worker() -> None:
@@ -99,7 +99,7 @@ class LaunchController:
         launch_args = self.app.config_manager.launch_args
         via_steam = self.app.config_manager.launch_via_steam
 
-        self.app.launch_bar.set_busy(True)
+        self.app.set_launch_busy(True)
         self.app.set_status("Unlinking Mods and launching Vanilla...", level="info")
 
         def worker() -> None:
@@ -116,5 +116,5 @@ class LaunchController:
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_launch_complete(self, ok: bool, msg: str) -> None:
-        self.app.launch_bar.set_busy(False)
+        self.app.set_launch_busy(False)
         self.app.set_status(msg, level="success" if ok else "error")

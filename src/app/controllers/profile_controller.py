@@ -55,11 +55,11 @@ class ProfileController:
     def refresh_bound_farms(self) -> None:
         bound_folders = set(self.app.config_manager.get_saves_for_profile())
         if not bound_folders:
-            self.app.top_bar.set_bound_farms([])
+            self.app.set_bound_farms([])
             return
         farms = {f.folder_name: f.display_label for f in list_farm_saves()}
         labels = [farms.get(folder, folder) for folder in sorted(bound_folders)]
-        self.app.top_bar.set_bound_farms(labels)
+        self.app.set_bound_farms(labels)
 
     def on_bind_save(self, save_folder: str, profile_id: str | None) -> None:
         self.app.config_manager.bind_save(save_folder, profile_id)

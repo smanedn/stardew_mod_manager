@@ -1,4 +1,4 @@
-"""Revamped mod list panel with compact 2-row toolbar, sorting, and batched mod cards."""
+"""Revamped mod list panel with compact 2-row toolbar, sorting, and Grid/List mod views."""
 
 from __future__ import annotations
 
@@ -19,11 +19,13 @@ from src.ui.theme import COLORS, SPACING, font_bold, font_small
 from src.ui.tooltip import ToolTip
 
 _SORT_OPTIONS = ("Name (A–Z)", "Enabled First", "Author (A–Z)", "Issues First", "Updates First")
+_GRID_LABEL = "⊞ Grid"
+_LIST_LABEL = "☰ List"
 
 
 @dataclass
 class ModRowWidgets:
-    """Strongly typed widget references for a single mod card."""
+    """Strongly typed widget references for a single mod card or grid tile."""
 
     card: ctk.CTkFrame
     img_lbl: ctk.CTkLabel
@@ -36,10 +38,11 @@ class ModRowWidgets:
     warn_tip: ToolTip
     upd_btn: ctk.CTkButton
     upd_tip: ToolTip
+    is_grid: bool = False
 
 
 class ModListPanel(ctk.CTkFrame):
-    """Scrollable mod card list with toolbar, filter chips, sorting, and mod thumbnails."""
+    """Scrollable mod library with toolbar, filter chips, sorting, and Grid/List toggle."""
 
     def __init__(
         self,
@@ -56,11 +59,13 @@ class ModListPanel(ctk.CTkFrame):
         on_check_compat: Callable[[], None] | None = None,
         on_bulk_uninstall: Callable[[list[ModInfo]], None] | None = None,
         icon_cache_dir: Path | None = None,
+        initial_view_mode: str = "list",
+        on_view_mode_change: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(
             master,
             fg_color=COLORS["surface"],
-            corner_radius=10,
+            corner_radius=12,
             border_width=1,
             border_color=COLORS["border"],
         )
@@ -74,8 +79,11 @@ class ModListPanel(ctk.CTkFrame):
         self._on_show_details = on_show_details
         self._on_update_mod = on_update_mod
         self._on_bulk_uninstall = on_bulk_uninstall
+        self._on_view_mode_change = on_view_mode_change
         self._icon_cache_dir = icon_cache_dir or Path("SVMM_Data") / "mod_icons"
 
+        self._view_mode = "grid" if initial_view_mode == "grid" else "list"
+        self._grid_columns = 4
         self._mods: list[ModInfo] = []
         self._enabled_set: set[str] = set()
         self._status_filter = "all"
@@ -93,6 +101,7 @@ class ModListPanel(ctk.CTkFrame):
         self._card_batch_after_id: str | None = None
         self._icon_batch_after_id: str | None = None
         self._search_after_id: str | None = None
+        self._resize_after_id: str | None = None
         self._mod_rows: dict[str, ModRowWidgets] = {}
         self._active_profile_name = "Default"
 
@@ -187,7 +196,7 @@ class ModListPanel(ctk.CTkFrame):
             command=self._show_selected_menu,
         )
 
-        # --- Row 1: Filter Chips + Sort Selector + Mod Count Pill ---
+        # --- Row 1: Filter Chips + View Toggle + Sort Selector + Mod Count Pill ---
         chip_bar = ctk.CTkFrame(self, fg_color="transparent")
         chip_bar.grid(row=1, column=0, sticky="ew", padx=SPACING["md"], pady=(0, 6))
         chip_bar.grid_columnconfigure(1, weight=1)
@@ -208,6 +217,22 @@ class ModListPanel(ctk.CTkFrame):
         self.filter_chips.set("All")
         self.filter_chips.grid(row=0, column=0, sticky="w")
 
+        self.view_mode_toggle = ctk.CTkSegmentedButton(
+            chip_bar,
+            values=[_GRID_LABEL, _LIST_LABEL],
+            height=28,
+            font=font_small(),
+            fg_color=COLORS["surface_alt"],
+            selected_color=COLORS["accent"],
+            selected_hover_color=COLORS["accent_hover"],
+            unselected_color=COLORS["surface_alt"],
+            unselected_hover_color=COLORS["surface_hover"],
+            text_color=COLORS["text_primary"],
+            command=self._on_view_mode_toggled,
+        )
+        self.view_mode_toggle.set(_GRID_LABEL if self._view_mode == "grid" else _LIST_LABEL)
+        self.view_mode_toggle.grid(row=0, column=2, sticky="e", padx=(0, 8))
+
         self.sort_menu = ctk.CTkOptionMenu(
             chip_bar,
             values=list(_SORT_OPTIONS),
@@ -222,7 +247,7 @@ class ModListPanel(ctk.CTkFrame):
             command=self._on_sort_changed,
         )
         self.sort_menu.set(self._sort_mode)
-        self.sort_menu.grid(row=0, column=2, sticky="e", padx=(0, 8))
+        self.sort_menu.grid(row=0, column=3, sticky="e", padx=(0, 8))
 
         self.count_label = ctk.CTkLabel(
             chip_bar,
@@ -234,21 +259,27 @@ class ModListPanel(ctk.CTkFrame):
             padx=10,
             pady=3,
         )
-        self.count_label.grid(row=0, column=3, sticky="e")
+        self.count_label.grid(row=0, column=4, sticky="e")
 
-        # --- Row 2: Scrollable Mod Cards ---
+        # --- Row 2: Scrollable Mod Cards / Grid ---
         self.scroll_frame = ctk.CTkScrollableFrame(self, fg_color=COLORS["bg_app"], corner_radius=8)
         self.scroll_frame.grid(
             row=2, column=0, sticky="nsew", padx=SPACING["md"], pady=(0, SPACING["md"])
         )
         self.scroll_frame.grid_columnconfigure(0, weight=1)
+        self.scroll_frame.bind("<Configure>", self._on_scroll_configure)
 
         self.empty_label = ctk.CTkLabel(self.scroll_frame, text="", text_color=COLORS["text_muted"])
 
     def cancel_pending_tasks(self) -> None:
         """Cancel all scheduled Tk timers (safe to call before destroying the widget)."""
         self._render_gen += 1
-        for attr in ("_search_after_id", "_card_batch_after_id", "_icon_batch_after_id"):
+        for attr in (
+            "_search_after_id",
+            "_card_batch_after_id",
+            "_icon_batch_after_id",
+            "_resize_after_id",
+        ):
             after_id = getattr(self, attr, None)
             if after_id is not None:
                 try:
@@ -256,6 +287,39 @@ class ModListPanel(ctk.CTkFrame):
                 except tk.TclError:
                     pass
                 setattr(self, attr, None)
+
+    def _on_scroll_configure(self, event: tk.Event[tk.Misc]) -> None:
+        if self._view_mode != "grid":
+            return
+        width = int(getattr(event, "width", 0))
+        if width <= 100:
+            return
+        desired = max(2, min(5, width // 220))
+        if desired != self._grid_columns:
+            self._grid_columns = desired
+            if self._resize_after_id is not None:
+                try:
+                    self.after_cancel(self._resize_after_id)
+                except tk.TclError:
+                    pass
+            self._resize_after_id = self.after(80, self._apply_filter)
+
+    def _on_view_mode_toggled(self, label: str) -> None:
+        new_mode = "grid" if label == _GRID_LABEL else "list"
+        if new_mode == self._view_mode:
+            return
+        self._view_mode = new_mode
+        if self._on_view_mode_change is not None:
+            self._on_view_mode_change(new_mode)
+        self._rebuild_cards_preserving_state()
+
+    def _rebuild_cards_preserving_state(self) -> None:
+        """Rebuild cards in the newly selected Grid/List mode while preserving state."""
+        selected_copy = set(self._selected_folders)
+        self.set_mods(self._mods, list(self._enabled_set), self._active_profile_name)
+        self._selected_folders = selected_copy
+        self._refresh_card_selection_styles()
+        self._update_selected_button()
 
     def _show_actions_menu(self) -> None:
         is_dark = ctk.get_appearance_mode() == "Dark"
@@ -300,9 +364,146 @@ class ModListPanel(ctk.CTkFrame):
             for row in self._mod_rows.values():
                 row.card.grid_remove()
             self.empty_label.configure(text=message)
-            self.empty_label.grid(row=0, column=0, padx=SPACING["md"], pady=32)
+            self.empty_label.grid(row=0, column=0, columnspan=5, padx=SPACING["md"], pady=32)
 
     def _build_mod_card(self, mod: ModInfo) -> ModRowWidgets:
+        if self._view_mode == "grid":
+            return self._build_grid_card(mod)
+        return self._build_list_card(mod)
+
+    def _build_grid_card(self, mod: ModInfo) -> ModRowWidgets:
+        """Build a Nintendo Switch 'All Software' style square tile for a mod."""
+        card = ctk.CTkFrame(
+            self.scroll_frame,
+            fg_color=COLORS["surface"],
+            corner_radius=12,
+            border_width=1,
+            border_color=COLORS["border"],
+        )
+        card.grid_columnconfigure(0, weight=1)
+        card.bind("<Button-1>", lambda e, f=mod.folder_name: self._on_card_click(f, e))
+
+        # Top bar: Thumbnail (56x56) + Switch toggle
+        top_row = ctk.CTkFrame(card, fg_color="transparent")
+        top_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        top_row.grid_columnconfigure(1, weight=1)
+        top_row.bind("<Button-1>", lambda e, f=mod.folder_name: self._on_card_click(f, e))
+
+        img_lbl = ctk.CTkLabel(top_row, text="", width=56, height=56)
+        img_lbl.grid(row=0, column=0, sticky="w")
+        img_lbl.bind("<Button-1>", lambda e, f=mod.folder_name: self._on_card_click(f, e))
+
+        var = ctk.BooleanVar(value=mod.folder_name in self._enabled_set)
+        switch = ctk.CTkSwitch(
+            top_row,
+            text="",
+            width=42,
+            variable=var,
+            progress_color=COLORS["accent"],
+            command=lambda f=mod.folder_name, v=var: self._on_switch_toggled(f, v),
+        )
+        switch.grid(row=0, column=2, sticky="ne", pady=(2, 0))
+
+        # Mod Title + Version / Author
+        display_name = mod.name if len(mod.name) <= 28 else f"{mod.name[:25]}..."
+        name_lbl = ctk.CTkLabel(
+            card,
+            text=display_name,
+            font=font_bold(),
+            text_color=COLORS["warning_text"] if mod.error else COLORS["text_primary"],
+            anchor="w",
+            justify="left",
+        )
+        name_lbl.grid(row=1, column=0, sticky="ew", padx=10)
+        name_lbl.bind("<Button-1>", lambda e, f=mod.folder_name: self._on_card_click(f, e))
+
+        meta_parts = [f"v{mod.version}"]
+        if mod.author:
+            author_short = mod.author if len(mod.author) <= 16 else f"{mod.author[:14]}…"
+            meta_parts.append(author_short)
+        meta_text = " • ".join(meta_parts) if not mod.error else str(mod.error)
+        meta_lbl = ctk.CTkLabel(
+            card,
+            text=meta_text,
+            font=font_small(),
+            text_color=COLORS["warning_text"] if mod.error else COLORS["text_muted"],
+            anchor="w",
+        )
+        meta_lbl.grid(row=2, column=0, sticky="ew", padx=10, pady=(1, 6))
+        meta_lbl.bind("<Button-1>", lambda e, f=mod.folder_name: self._on_card_click(f, e))
+
+        # Badges strip
+        badge_row = ctk.CTkFrame(card, fg_color="transparent", height=24)
+        badge_row.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 6))
+        badge_row.bind("<Button-1>", lambda e, f=mod.folder_name: self._on_card_click(f, e))
+
+        compat_lbl = ctk.CTkLabel(
+            badge_row,
+            text="",
+            font=font_small(),
+            fg_color=COLORS["surface_alt"],
+            text_color=COLORS["text_muted"],
+            corner_radius=6,
+            padx=6,
+            pady=1,
+        )
+        compat_tip = ToolTip(compat_lbl, "")
+
+        warn_lbl = ctk.CTkLabel(
+            badge_row,
+            text="",
+            font=font_small(),
+            fg_color=COLORS["warning_bg"],
+            text_color=COLORS["warning_text"],
+            corner_radius=6,
+            padx=6,
+            pady=1,
+        )
+        warn_tip = ToolTip(warn_lbl, "")
+
+        upd_btn = ctk.CTkButton(
+            badge_row,
+            text="",
+            width=66,
+            height=22,
+            font=font_small(),
+            fg_color=COLORS["success"],
+            hover_color=COLORS["success_hover"],
+        )
+        upd_tip = ToolTip(upd_btn, "")
+
+        if self._on_show_details is not None:
+            ctk.CTkButton(
+                card,
+                text="Details & Config",
+                height=26,
+                font=font_small(),
+                fg_color=COLORS["neutral_btn"],
+                hover_color=COLORS["neutral_btn_hover"],
+                text_color=COLORS["neutral_btn_text"],
+                corner_radius=6,
+                command=lambda m=mod: self._show_details(m),
+            ).grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 10))
+
+        row = ModRowWidgets(
+            card=card,
+            img_lbl=img_lbl,
+            ctk_img=None,
+            switch=switch,
+            var=var,
+            compat_lbl=compat_lbl,
+            compat_tip=compat_tip,
+            warn_lbl=warn_lbl,
+            warn_tip=warn_tip,
+            upd_btn=upd_btn,
+            upd_tip=upd_tip,
+            is_grid=True,
+        )
+        self._apply_row_badges(mod.folder_name, row)
+        return row
+
+    def _build_list_card(self, mod: ModInfo) -> ModRowWidgets:
+        """Build a compact horizontal 2-line card for a mod."""
         card = ctk.CTkFrame(
             self.scroll_frame,
             fg_color=COLORS["surface"],
@@ -436,6 +637,7 @@ class ModListPanel(ctk.CTkFrame):
             warn_tip=warn_tip,
             upd_btn=upd_btn,
             upd_tip=upd_tip,
+            is_grid=False,
         )
         self._apply_row_badges(mod.folder_name, row)
         return row
@@ -451,7 +653,10 @@ class ModListPanel(ctk.CTkFrame):
             else:
                 fg, tc = COLORS["surface_alt"], COLORS["success_text"]
             row.compat_lbl.configure(text=compat.status, fg_color=fg, text_color=tc)
-            row.compat_lbl.grid(row=0, column=3, rowspan=2, padx=(4, 4))
+            if row.is_grid:
+                row.compat_lbl.pack(side="left", padx=(0, 4))
+            else:
+                row.compat_lbl.grid(row=0, column=3, rowspan=2, padx=(4, 4))
             tip_lines = [f"SMAPI Status: {compat.status}"]
             if compat.summary:
                 tip_lines.append(compat.summary)
@@ -459,16 +664,25 @@ class ModListPanel(ctk.CTkFrame):
                 tip_lines.append(f"Unofficial 1.6 Update: v{compat.unofficial_version}")
             row.compat_tip.update_text("\n".join(tip_lines))
         else:
-            row.compat_lbl.grid_remove()
+            if row.is_grid:
+                row.compat_lbl.pack_forget()
+            else:
+                row.compat_lbl.grid_remove()
             row.compat_tip.update_text("")
 
         mod_issues = self._issues_by_folder.get(folder)
         if mod_issues:
             row.warn_lbl.configure(text=f"⚠ {len(mod_issues)}")
-            row.warn_lbl.grid(row=0, column=4, rowspan=2, padx=(4, 4))
+            if row.is_grid:
+                row.warn_lbl.pack(side="left", padx=(0, 4))
+            else:
+                row.warn_lbl.grid(row=0, column=4, rowspan=2, padx=(4, 4))
             row.warn_tip.update_text("\n".join(i.message for i in mod_issues))
         else:
-            row.warn_lbl.grid_remove()
+            if row.is_grid:
+                row.warn_lbl.pack_forget()
+            else:
+                row.warn_lbl.grid_remove()
             row.warn_tip.update_text("")
 
         res = self._updates_by_folder.get(folder)
@@ -478,10 +692,16 @@ class ModListPanel(ctk.CTkFrame):
                 state="normal",
                 command=lambda r=res: self._trigger_update(r),
             )
-            row.upd_btn.grid(row=0, column=5, rowspan=2, padx=(4, 4))
+            if row.is_grid:
+                row.upd_btn.pack(side="left", padx=(0, 4))
+            else:
+                row.upd_btn.grid(row=0, column=5, rowspan=2, padx=(4, 4))
             row.upd_tip.update_text(f"Click to update to v{res.latest_version}\n{res.url}")
         else:
-            row.upd_btn.grid_remove()
+            if row.is_grid:
+                row.upd_btn.pack_forget()
+            else:
+                row.upd_btn.grid_remove()
             row.upd_tip.update_text("")
 
     def set_mods(self, mods: list[ModInfo], enabled_mods: list[str], active_profile: str) -> None:
@@ -504,7 +724,6 @@ class ModListPanel(ctk.CTkFrame):
             self._apply_filter()
             return
 
-        # For small-to-medium modpacks build synchronously; batch for large packs (> 60 mods)
         if len(self._mods) <= 60:
             for mod in self._mods:
                 self._mod_rows[mod.folder_name] = self._build_mod_card(mod)
@@ -538,7 +757,7 @@ class ModListPanel(ctk.CTkFrame):
             return
         end_idx = min(start_idx + batch_size, len(mods))
         for mod in mods[start_idx:end_idx]:
-            pil_icon = load_mod_icon(mod, self._icon_cache_dir, size=84)
+            pil_icon = load_mod_icon(mod, self._icon_cache_dir, size=112)
             self.update_mod_icon(mod.folder_name, pil_icon)
         if end_idx < len(mods):
             self._icon_batch_after_id = self.after(
@@ -657,7 +876,8 @@ class ModListPanel(ctk.CTkFrame):
         row = self._mod_rows.get(folder_name)
         if row is None or not row.img_lbl.winfo_exists():
             return
-        new_img = ctk.CTkImage(light_image=pil_image, dark_image=pil_image, size=(42, 42))
+        icon_dim = (56, 56) if row.is_grid else (42, 42)
+        new_img = ctk.CTkImage(light_image=pil_image, dark_image=pil_image, size=icon_dim)
         try:
             row.img_lbl.configure(image=new_img)
         except tk.TclError:
@@ -781,18 +1001,39 @@ class ModListPanel(ctk.CTkFrame):
             or query in mod.unique_id.lower()
         )
 
+    def _configure_scroll_columns(self) -> None:
+        if self._view_mode == "grid":
+            cols = max(2, self._grid_columns)
+            for c in range(5):
+                if c < cols:
+                    self.scroll_frame.grid_columnconfigure(c, weight=1, uniform="modgrid")
+                else:
+                    self.scroll_frame.grid_columnconfigure(c, weight=0, uniform="")
+        else:
+            self.scroll_frame.grid_columnconfigure(0, weight=1, uniform="")
+            for c in range(1, 5):
+                self.scroll_frame.grid_columnconfigure(c, weight=0, uniform="")
+
     def _apply_filter(self) -> None:
         self._search_after_id = None
+        self._resize_after_id = None
+        self._configure_scroll_columns()
+
         query = self.search_var.get().strip().lower()
         visible_idx = 0
         visible_order: list[str] = []
+        cols = max(2, self._grid_columns) if self._view_mode == "grid" else 1
 
         for mod in self._sorted_mods():
             row = self._mod_rows.get(mod.folder_name)
             if row is None:
                 continue
             if self._matches_query(mod, query):
-                row.card.grid(row=visible_idx, column=0, sticky="ew", padx=6, pady=3)
+                if self._view_mode == "grid":
+                    r, c = divmod(visible_idx, cols)
+                    row.card.grid(row=r, column=c, sticky="nsew", padx=5, pady=5)
+                else:
+                    row.card.grid(row=visible_idx, column=0, sticky="ew", padx=6, pady=3)
                 visible_order.append(mod.folder_name)
                 visible_idx += 1
             else:
@@ -810,7 +1051,7 @@ class ModListPanel(ctk.CTkFrame):
                 )
             )
             self.empty_label.configure(text=msg)
-            self.empty_label.grid(row=0, column=0, padx=SPACING["md"], pady=36)
+            self.empty_label.grid(row=0, column=0, columnspan=cols, padx=SPACING["md"], pady=36)
         else:
             self.empty_label.grid_remove()
 

@@ -31,6 +31,8 @@ class AppConfig(TypedDict):
     active_profile: str
     appearance_mode: str
     theme: str
+    ui_layout: str
+    mod_view_mode: str
     custom_theme: dict[str, str]
     github_token: str
     nexus_api_key: str
@@ -56,7 +58,9 @@ DEFAULT_CONFIG: AppConfig = {
     "game_path": DEFAULT_GAME_PATH,
     "active_profile": "Default",
     "appearance_mode": "dark",
-    "theme": "Midnight",
+    "theme": "Switch Dark",
+    "ui_layout": "switch",
+    "mod_view_mode": "grid",
     "custom_theme": dict(DEFAULT_CUSTOM_THEME),
     "github_token": "",
     "nexus_api_key": "",
@@ -185,6 +189,14 @@ class ConfigManager:
         elif normalized["appearance_mode"] == "light":
             normalized["theme"] = "Daylight"
 
+        raw_layout = raw.get("ui_layout")
+        if isinstance(raw_layout, str) and raw_layout.lower() in ("switch", "classic"):
+            normalized["ui_layout"] = raw_layout.lower()
+
+        raw_view = raw.get("mod_view_mode")
+        if isinstance(raw_view, str) and raw_view.lower() in ("grid", "list"):
+            normalized["mod_view_mode"] = raw_view.lower()
+
         raw_custom = raw.get("custom_theme")
         if isinstance(raw_custom, dict):
             clean_custom = dict(DEFAULT_CUSTOM_THEME)
@@ -282,12 +294,43 @@ class ConfigManager:
     @property
     def theme(self) -> str:
         """Return the active UI theme name."""
-        return str(self.data.get("theme", "Midnight"))
+        return str(self.data.get("theme", "Switch Dark"))
 
     @theme.setter
     def theme(self, name: str) -> None:
-        self.data["theme"] = name.strip() or "Midnight"
-        self.save()
+        with self._lock:
+            self.data["theme"] = name.strip() or "Switch Dark"
+            self.save()
+
+    @property
+    def ui_layout(self) -> str:
+        """Return the active UI layout ('switch' or 'classic')."""
+        val = str(self.data.get("ui_layout", "switch")).lower()
+        return val if val in ("switch", "classic") else "switch"
+
+    @ui_layout.setter
+    def ui_layout(self, layout: str) -> None:
+        clean = layout.strip().lower()
+        if clean not in ("switch", "classic"):
+            raise ValueError(f"Unsupported UI layout: {layout}")
+        with self._lock:
+            self.data["ui_layout"] = clean
+            self.save()
+
+    @property
+    def mod_view_mode(self) -> str:
+        """Return preferred Mod Library display mode ('grid' or 'list')."""
+        val = str(self.data.get("mod_view_mode", "grid")).lower()
+        return val if val in ("grid", "list") else "grid"
+
+    @mod_view_mode.setter
+    def mod_view_mode(self, mode: str) -> None:
+        clean = mode.strip().lower()
+        if clean not in ("grid", "list"):
+            raise ValueError(f"Unsupported mod view mode: {mode}")
+        with self._lock:
+            self.data["mod_view_mode"] = clean
+            self.save()
 
     @property
     def custom_theme(self) -> dict[str, str]:
